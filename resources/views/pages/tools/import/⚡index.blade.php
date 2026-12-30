@@ -8,6 +8,7 @@ use App\Services\CardImport\Banks\Banks;
 use App\Services\CardImport\CardImportService;
 use App\Services\CardImport\ExtractedTransaction;
 use App\Services\CardImport\ExtractionException;
+use App\Services\CardImport\ImportAccountNames;
 use App\Services\CardImport\TransactionExtractor;
 use App\Services\CardImport\YnabExporter;
 use App\Services\Ynab\YnabException;
@@ -60,6 +61,8 @@ new #[Title('Import')] class extends Component {
     {
         $user = Auth::user();
         $this->configured = $user->hasAnthropicApiKey();
+
+        app(ImportAccountNames::class)->fillMissing($user);
 
         // Preselect the only account, or the one used last.
         $lastUsed = $user->cardTransactions()->latest('id')->value('ynab_account_id');
@@ -279,7 +282,7 @@ new #[Title('Import')] class extends Component {
         <flux:select wire:model.live="accountId" :label="__('Account')" :disabled="$rows !== []" data-test="account-select">
             <flux:select.option value="">{{ __('— Choose an account —') }}</flux:select.option>
             @foreach ($this->accounts as $account)
-                <flux:select.option :value="$account->id">{{ $account->name }} ({{ $account->bank()?->label() ?? $account->type }})</flux:select.option>
+                <flux:select.option :value="$account->id">{{ $account->label() }}</flux:select.option>
             @endforeach
         </flux:select>
     @endif
@@ -412,7 +415,7 @@ new #[Title('Import')] class extends Component {
             </flux:callout>
         @endif
 
-        @php($accountNames = $this->accounts->pluck('name', 'ynab_id'))
+        @php($accountNames = $this->accounts->mapWithKeys(fn (ImportAccount $a): array => [$a->ynab_id => $a->displayName()]))
         @forelse ($this->saved as $tx)
             <div wire:key="saved-{{ $tx->id }}" class="flex items-center justify-between gap-3 border-b border-zinc-200 py-2 dark:border-zinc-700" data-test="saved-row">
                 <div class="min-w-0">

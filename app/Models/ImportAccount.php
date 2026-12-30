@@ -17,7 +17,7 @@ use Illuminate\Support\Carbon;
  * @property int $id
  * @property int $user_id
  * @property string $ynab_id
- * @property string $name
+ * @property string $name YNAB account name, '' until known
  * @property string $type
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
@@ -33,5 +33,25 @@ class ImportAccount extends Model
     public function bank(): ?Bank
     {
         return Banks::get($this->type);
+    }
+
+    /** The YNAB account name, or the bank while the name isn't known yet. */
+    public function displayName(): string
+    {
+        return $this->name !== '' ? $this->name : $this->bankLabel();
+    }
+
+    /** "Account name (Bank)", without repeating the bank when that is all the name says. */
+    public function label(): string
+    {
+        $name = $this->displayName();
+        $bank = $this->bankLabel();
+
+        return $name === $bank ? $name : "{$name} ({$bank})";
+    }
+
+    private function bankLabel(): string
+    {
+        return $this->bank()?->label() ?? $this->type;
     }
 }

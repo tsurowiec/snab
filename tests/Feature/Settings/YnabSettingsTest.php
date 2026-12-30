@@ -213,6 +213,15 @@ describe('import accounts', function () {
         Livewire::test('pages::settings.ynab')->assertSet('importTypes', ['acc-eur' => 'alior', 'acc-czk' => '']);
     });
 
+    it('follows account renames in YNAB', function () {
+        fakeApis(accounts: remoteAccounts());
+        $this->user->importAccounts()->create(['ynab_id' => 'acc-czk', 'name' => 'Old name', 'type' => 'alior']);
+
+        Livewire::test('pages::settings.ynab');
+
+        expect($this->user->importAccounts()->sole()->name)->toBe('Cash CZK');
+    });
+
     it('rejects unknown banks and ignores accounts outside the budget', function () {
         fakeApis(accounts: remoteAccounts());
 

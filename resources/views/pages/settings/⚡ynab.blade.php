@@ -118,11 +118,12 @@ new #[Title('YNAB settings')] class extends Component {
         }
 
         $local = Auth::user()->ynabAccounts()->get()->keyBy('ynab_id');
-        $types = Auth::user()->importAccounts()->pluck('type', 'ynab_id');
+        $importAccounts = Auth::user()->importAccounts()->get()->keyBy('ynab_id');
         $this->selection = [];
         $this->importTypes = [];
         foreach ($this->remoteAccounts as $a) {
-            $this->importTypes[$a['id']] = (string) $types->get($a['id']);
+            $importAccounts->get($a['id'])?->update(['name' => $a['name']]); // follow renames in YNAB
+            $this->importTypes[$a['id']] = (string) $importAccounts->get($a['id'])?->type;
             $this->selection[$a['id']] = [
                 'enabled' => (bool) $local->get($a['id'])?->enabled,
                 'currency' => $local->get($a['id'])?->currency ?? 'EUR',

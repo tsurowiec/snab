@@ -103,6 +103,7 @@ app/
       ClaudeTransactionExtractor.php  screenshot + Bank → ScreenshotReader → Bank::parse()
       ExtractedTransaction.php     DTO, hash(), withOccurrence()
       CardImportService.php        merge() overlapping screenshots, preview() flags duplicates, store() inserts new rows
+      ImportAccountNames.php       fillMissing(): fetches YNAB names of accounts that have none yet
       YnabExporter.php             export(): POSTs status=new rows to the account each was imported into, marks them recorded
     Anthropic/ScreenshotReader.php shared Claude screenshot call (beta + fallback, strict schema, usage, errors)
     Anthropic/AnthropicKeyVerifier.php   checks a key (models list) before it's saved

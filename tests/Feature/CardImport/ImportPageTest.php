@@ -351,3 +351,34 @@ describe('history of the selected account', function () {
         Http::assertSentCount(1);
     });
 });
+
+describe('account names', function () {
+    beforeEach(function () {
+        $this->user->setYnabToken('token');
+        $this->account->update(['name' => 'Revolut']); // placeholder left by the first migration
+        (require database_path('migrations/2026_12_30_000002_clear_placeholder_import_account_names.php'))->up();
+    });
+
+    it('replaces the placeholder with the YNAB name, once', function () {
+        fakeApis(accounts: [['id' => 'acc-revolut', 'name' => "Karta  Suro\n"]]);
+
+        foreach ([1, 2] as $visit) {
+            Livewire::actingAs($this->user)
+                ->test('pages::tools.import.index')
+                ->assertSee('Karta Suro (Revolut)')
+                ->assertDontSee('Revolut (Revolut)');
+        }
+
+        Http::assertSentCount(1);
+    });
+
+    it('shows the bank once when YNAB fails', function () {
+        Http::fake(['*' => Http::response(['error' => ['detail' => 'down']], 503)]);
+
+        Livewire::actingAs($this->user)
+            ->test('pages::tools.import.index')
+            ->assertOk()
+            ->assertSee('Revolut')
+            ->assertDontSee('Revolut (Revolut)');
+    });
+});
