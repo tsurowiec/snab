@@ -192,37 +192,38 @@ it('clears only the current user\'s rate cache', function () {
         ->and($other->exchangeRates()->count())->toBe(1);
 });
 
-describe('card import account', function () {
-    it('saves an account from the budget and rejects unknown ids', function () {
-        fakeApis(accounts: [['id' => 'acc-revolut', 'name' => 'Revolut CC', 'balance' => 0, 'type' => 'creditCard', 'closed' => false, 'deleted' => false]]);
-        $user = User::factory()->withYnabToken()->create();
-        Livewire::actingAs($user)
-            ->test('pages::settings.ynab')
-            ->assertSee('Revolut CC (creditCard)')
-            ->set('cardImportAccountId', 'nope')
-            ->call('saveCardImportAccount')
-            ->assertHasErrors('cardImportAccountId')
-            ->set('cardImportAccountId', 'acc-revolut')
-            ->call('saveCardImportAccount')
+describe('import accounts', function () {
+    it('maps accounts to bank types, changes and removes them', function () {
+        fakeApis(accounts: remoteAccounts());
+
+        $page = Livewire::test('pages::settings.ynab')
+            ->assertSee('Import accounts')
+            ->assertSet('importTypes', ['acc-eur' => '', 'acc-czk' => ''])
+            ->set('importTypes.acc-eur', 'revolut')
+            ->set('importTypes.acc-czk', 'alior')
+            ->call('saveImportAccounts')
             ->assertHasNoErrors();
 
-        expect($user->setting(Setting::CARD_IMPORT_YNAB_ACCOUNT))->toBe('acc-revolut');
+        expect($this->user->importAccounts()->pluck('type', 'ynab_id')->all())->toEqual(['acc-eur' => 'revolut', 'acc-czk' => 'alior'])
+            ->and($this->user->importAccounts()->pluck('name')->all())->toContain('Cash CZK');
+
+        $page->set('importTypes.acc-eur', 'alior')->set('importTypes.acc-czk', '')->call('saveImportAccounts');
+
+        expect($this->user->importAccounts()->pluck('type', 'ynab_id')->all())->toBe(['acc-eur' => 'alior']);
+        Livewire::test('pages::settings.ynab')->assertSet('importTypes', ['acc-eur' => 'alior', 'acc-czk' => '']);
     });
-});
 
-describe('alior account', function () {
-    it('saves an account from the budget and rejects unknown ids', function () {
-        fakeApis(accounts: [['id' => 'acc-alior', 'name' => 'Alior', 'balance' => 0, 'type' => 'checking', 'closed' => false, 'deleted' => false]]);
-        $user = User::factory()->withYnabToken()->create();
-        Livewire::actingAs($user)
-            ->test('pages::settings.ynab')
-            ->set('aliorAccountId', 'nope')
-            ->call('saveAliorAccount')
-            ->assertHasErrors('aliorAccountId')
-            ->set('aliorAccountId', 'acc-alior')
-            ->call('saveAliorAccount')
-            ->assertHasNoErrors();
+    it('rejects unknown banks and ignores accounts outside the budget', function () {
+        fakeApis(accounts: remoteAccounts());
 
-        expect($user->setting(Setting::ALIOR_YNAB_ACCOUNT))->toBe('acc-alior');
+        Livewire::test('pages::settings.ynab')
+            ->set('importTypes.acc-eur', 'nope')
+            ->call('saveImportAccounts')
+            ->assertHasErrors('importTypes.acc-eur')
+            ->set('importTypes.acc-eur', '')
+            ->set('importTypes.unknown', 'revolut')
+            ->call('saveImportAccounts');
+
+        expect($this->user->importAccounts()->count())->toBe(0);
     });
 });

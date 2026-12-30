@@ -20,6 +20,7 @@ class CardTransactionFactory extends Factory
 
         return [
             'user_id' => User::factory(),
+            'ynab_account_id' => 'acc-revolut',
             'source' => 'revolut',
             'occurred_at' => $occurredAt,
             'description' => $description,

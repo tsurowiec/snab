@@ -15,20 +15,12 @@
                 <flux:text>{{ __('Convert foreign-currency YNAB transactions to PLN at the NBP rate of each transaction date.') }}</flux:text>
             </a>
 
-            <a href="{{ route('card-import.index') }}" wire:navigate
+            <a href="{{ route('import.index') }}" wire:navigate
                class="flex flex-col gap-2 rounded-xl border border-zinc-200 bg-white p-5 transition hover:border-accent hover:ring-3 hover:ring-accent/10 dark:border-zinc-700 dark:bg-zinc-900"
-               data-test="tool-card-import">
+               data-test="tool-import">
                 <flux:icon.camera class="text-accent" />
-                <flux:heading size="lg">{{ __('Card import') }}</flux:heading>
-                <flux:text>{{ __('Upload a Revolut screenshot; Claude reads the card transactions. Each transaction is stored once.') }}</flux:text>
-            </a>
-
-            <a href="{{ route('alior-payees.index') }}" wire:navigate
-               class="flex flex-col gap-2 rounded-xl border border-zinc-200 bg-white p-5 transition hover:border-accent hover:ring-3 hover:ring-accent/10 dark:border-zinc-700 dark:bg-zinc-900"
-               data-test="tool-alior-payees">
-                <flux:icon.pencil-square class="text-accent" />
-                <flux:heading size="lg">{{ __('Alior payees') }}</flux:heading>
-                <flux:text>{{ __('Fix the payees the Alior bank sync gets wrong, from a screenshot; add transactions YNAB is missing.') }}</flux:text>
+                <flux:heading size="lg">{{ __('Import') }}</flux:heading>
+                <flux:text>{{ __('Upload a screenshot of your bank app (Revolut, Alior); Claude reads it and new transactions are added to YNAB.') }}</flux:text>
             </a>
         </div>
     </div>

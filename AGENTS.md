@@ -6,10 +6,8 @@ Guidance for AI coding agents (and humans) working in this repository.
 
 - **Conversions** is a port of `../fintex/ynab-euro` (Node/Hono + React PWA). It converts foreign-currency YNAB
   transactions to PLN using NBP exchange rates.
-- **Card import** reads Revolut credit-card transactions from screenshots with Claude (Anthropic PHP SDK). It stores
-  each one once and sends it to a YNAB account.
-- **Alior payees** fixes the payees that Alior's own bank sync gets wrong ("Transakcja kartą", another merchant). Claude reads
-  Alior screenshots, the rows are matched to YNAB by amount + date, and the payees are renamed. Transactions missing from YNAB are added.
+- **Import** reads bank-app screenshots (Revolut, Alior) with Claude (Anthropic PHP SDK) and adds the new transactions to YNAB.
+  Each YNAB account is mapped to a bank type, which decides the prompt. It stores each transaction once per account.
 
 ## Stack
 
@@ -85,7 +83,8 @@ app/
     User.php                       relations + setting()/setSetting()/ynabToken()/setYnabToken()/ynabPlanId()
     YnabAccount.php                enabled foreign-currency accounts (+ server_knowledge for delta sync)
     ExchangeRate.php               cached NBP rates
-    CardTransaction.php            card transactions from screenshots; hashFor() = dedup key
+    ImportAccount.php              YNAB account → bank type for the Import tool
+    CardTransaction.php            transactions from screenshots; hashFor() / hashForDate() = dedup key
     LlmUsage.php                   one row per Claude call: tokens + cost_micros (USD × 1e6)
     Setting.php                    per-user key/value
   Services/
@@ -96,17 +95,15 @@ app/
       PendingFilter.php            which transactions still need processing
       ConversionService.php        pending() / pendingCount() / apply(): the one shared implementation
       PendingTransaction.php, ConversionResult.php   DTOs
-    CardImport/
+    CardImport/                    the Import tool
+      Banks/Bank.php               interface: key, label, hasTime, systemPrompt, schema, parse
+      Banks/RevolutBank.php, AliorBank.php   one class per bank app
+      Banks/Banks.php              registry: all(), get($key)
       TransactionExtractor.php     interface (bound to ClaudeTransactionExtractor; tests bind a fake)
-      ClaudeTransactionExtractor.php  screenshot → Claude (claude-sonnet-5-5, beta endpoint + server-side fallback, strict JSON schema) → parse()
-      ExtractedTransaction.php     DTO, hash()
-      CardImportService.php        preview() flags duplicates, store() inserts new rows (insertOrIgnore)
-      YnabExporter.php             export(): POSTs status=new rows to the chosen YNAB account and marks them recorded
-    AliorPayees/
-      PayeeExtractor.php           interface (bound to ClaudePayeeExtractor; tests bind a fake)
-      ClaudePayeeExtractor.php     Alior screenshot → {date, merchant, amount} → parse()
-      AliorRow.php                 DTO, normalize(), importId()
-      AliorPayeeService.php        preview() matches to YNAB, apply() PATCHes payees + POSTs missing rows
+      ClaudeTransactionExtractor.php  screenshot + Bank → ScreenshotReader → Bank::parse()
+      ExtractedTransaction.php     DTO, hash(), withOccurrence()
+      CardImportService.php        merge() overlapping screenshots, preview() flags duplicates, store() inserts new rows
+      YnabExporter.php             export(): POSTs status=new rows to the account each was imported into, marks them recorded
     Anthropic/ScreenshotReader.php shared Claude screenshot call (beta + fallback, strict schema, usage, errors)
     Anthropic/AnthropicKeyVerifier.php   checks a key (models list) before it's saved
     Anthropic/Pricing.php          list prices per model ($/MTok) → cost in micro-dollars
@@ -115,8 +112,7 @@ app/
 resources/views/pages/
   tools/conversions/⚡index.blade.php   account list (route conversions.index)
   tools/conversions/⚡show.blade.php    transaction picker + confirm modal (route conversions.show)
-  tools/card-import/⚡index.blade.php   upload → review → save, plus the imported list
-  tools/alior-payees/⚡index.blade.php  upload → review (rename / add / OK) → apply, stateless
+  tools/import/⚡index.blade.php        choose account → upload → review → save & send, plus the imported list
   settings/⚡ynab.blade.php              Settings → YNAB
   settings/⚡ai.blade.php                Settings → AI (Anthropic key)
 resources/js/tools/conversions.js       Alpine component: selection, totals, swipe-to-toggle
@@ -144,55 +140,41 @@ Livewire components resolve services with `app(...)` and catch `YnabException` t
 - **Rate cache:** rates are cached in `exchange_rates`. A fallback rate for today or a future date is *not* cached, because NBP publishes
   the day's table around noon.
 
-## Card import: domain rules
+## Import: domain rules
 
-- A screenshot shows date headers ("Today", "Yesterday", "12 Nov"). Under each header are rows with the merchant,
-  the time and the amount. Claude resolves the headers to dates using today's date, which is sent in the prompt.
-  A header without a year means its most recent past occurrence.
+- **Accounts**: `import_accounts` maps a YNAB account to a bank type (`Bank::key()`), set in Settings → YNAB → Import accounts.
+  Several accounts may share a type. The page always resolves the chosen account through `$user->importAccounts()`.
+- **Only new transactions are added.** "New" means not in `card_transactions` for that account. Live YNAB is never compared, so
+  the tool is meant for accounts without YNAB bank sync. Existing YNAB transactions are never changed.
 - Amounts are **milliunits**, signed like YNAB: spending is negative.
-- **The card is always in PLN** (`ExtractedTransaction::ACCOUNT_CURRENCY`), so the main amount is PLN.
-  `original_amount` and `original_currency` hold the foreign amount on foreign purchases. `parse()` swaps the two
-  if Claude returns them the wrong way round. A row that still isn't in PLN is flagged in the review and not
-  selected by default.
-- **Dedup hash** = `sha256("Y-m-d H:i|amount|CURRENCY|normalized description")`. The description is lowercased,
-  trimmed and has its whitespace collapsed. The hash is unique per `(user_id, hash)`. A duplicate in the review is
-  shown as "already imported" and can't be selected.
-- Declined and reverted rows are shown in the review but not selected by default.
-- Rows without an amount (e.g. "Card verification") are skipped: the prompt says so, and `parse()` drops amount 0.
+- **Accounts are always in PLN** (`ExtractedTransaction::ACCOUNT_CURRENCY`). A row that isn't is flagged in the review and not
+  selected by default. `original_amount` and `original_currency` hold the foreign amount on foreign purchases.
+- Claude resolves date headers using today's date, which is sent in the prompt. A header without a year means its most recent past occurrence.
+- Rows with amount 0 are dropped in `parse()`. Declined and reverted rows are shown but not selected by default.
 - Screenshots are never stored; only the extracted rows are.
+- **Dedup hash**, unique per `(user_id, ynab_account_id, hash)`. The description is lowercased, trimmed and has its whitespace collapsed.
+  Never change these formulas: stored history would stop matching.
+  - Rows with a time (Revolut): `sha256("Y-m-d H:i|amount|CURRENCY|description")`.
+  - Rows without a time (Alior, `hasTime: false`): `sha256("Y-m-d|amount|description")`, plus `|N` for the Nth identical row of a day.
+- **Overlapping screenshots** (`merge()`): a row with a time is kept once. A row without a time is kept as many times as the
+  screenshot with the most copies of it shows it, so two equal purchases on one day survive.
+- **Revolut**: `parse()` swaps the PLN and foreign amounts if Claude returns them the wrong way round. Rows without an amount
+  (e.g. "Card verification") are skipped.
 - **YNAB export:**
-  - **When:** Save stores the rows and then calls `YnabExporter::export()`, but only if the user has a YNAB token
-    and a target account (`Setting::CARD_IMPORT_YNAB_ACCOUNT`, chosen in Settings → YNAB).
-  - **What it sends:** every `status = new` row, as an unapproved and uncleared transaction. Payee = description,
-    memo left empty.
-  - **Dedup:** `import_id = "SNAB:" + first 31 chars of the hash`. YNAB refuses duplicates per account; its
-    `duplicate_import_ids` are marked `recorded` too.
+  - **When:** Save stores the rows and then calls `YnabExporter::export()` if the user has a YNAB token.
+  - **What it sends:** every `status = new` row, to its own `ynab_account_id`, as an unapproved and uncleared transaction.
+    Payee = description, memo left empty. Rows with `ynab_account_id = ''` (imported before accounts existed) are never sent.
+  - **Dedup:** `import_id = "SNAB:" + first 31 chars of the hash`; for Alior `"SNAB:A:" + first 29`, the format of the former Alior
+    payees tool. YNAB refuses duplicates per account; its `duplicate_import_ids` are marked `recorded` too.
   - **After sending:** rows become `recorded`, with `ynab_transaction_id` set.
-  - **On failure:** rows stay `new`, and the page shows the error with "Retry sending" and "Send N to YNAB".
+  - **On failure:** rows stay `new`, and the page shows the error with "Retry sending" and "Send N to YNAB". An account YNAB refuses
+    doesn't stop the others.
 
-## Alior payees: domain rules
+### Adding a bank
 
-- **Stateless**: no table. Every review is checked against live YNAB, so re-running is safe.
-- **Target account**: `Setting::ALIOR_YNAB_ACCOUNT`, chosen in Settings → YNAB. Transactions are fetched with
-  `since_date` = earliest screenshot date − 3 days.
-- **Not matched against**: deleted transactions and the unapproved half of a match. Transfers (e.g. from Revolut)
-  *are* matched, so they aren't re-added, but they are always `ok`, never renamed.
-- **Matching** is one-to-one, by **equal amount**:
-  - pass 1 takes the exact date (preferring a transaction whose payee already matches);
-  - pass 2 takes the closest date within ±3 days (`DATE_TOLERANCE_DAYS`), shown as "YNAB date …";
-  - a fallback never takes a transaction that another row matches exactly.
-- **Actions**:
-  - `rename`: the payee differs (normalized: lowercased, whitespace collapsed);
-  - `ok`: same payee, not selectable;
-  - `create`: no match.
-- **Rename** PATCHes only `payee_id: null` + `payee_name`. YNAB resolves `payee_name` only when `payee_id` is null.
-  Memo, approval and cleared are untouched.
-- **Create**:
-  - The new transaction is unapproved, uncleared, with an empty memo.
-  - `import_id = "SNAB:A:" + first 29 chars of sha256(date|amount|normalized merchant)`. A repeated identical row gets a `:N` suffix.
-  - YNAB's `duplicate_import_ids` are reported as "already in YNAB".
-- **Overlapping screenshots**: each distinct row is kept as many times as the screenshot with the most copies of it shows it,
-  so two equal purchases on one day survive.
+1. Write `app/Services/CardImport/Banks/<Name>Bank.php` implementing `Bank`. Rows without a time must set `hasTime: false`.
+2. Add it to `Banks::all()`. It then appears in Settings → YNAB → Import accounts.
+3. Add a parse test like `tests/Unit/AliorBankTest.php`.
 
 ## Claude usage tracking
 
@@ -200,7 +182,7 @@ Livewire components resolve services with `app(...)` and catch `YnabException` t
   parse checks, because refusals and truncated replies are billed too.
 - Costs are estimates based on list prices in `Pricing::MODELS`. Update that table when prices or models change;
   an unknown model gets `cost_micros = null`, which is shown as "—".
-- Settings → AI shows this month's total, the all-time total and the last 10 calls. Card import shows the cost
+- Settings → AI shows this month's total, the all-time total and the last 10 calls. Import shows the cost
   of each extraction.
 
 ## Adding a tool
@@ -225,8 +207,8 @@ Livewire components resolve services with `app(...)` and catch `YnabException` t
   Use `ynabTx([...])` to build a YNAB transaction array.
 - For lazy Livewire pages, call `Livewire::withoutLazyLoading()` before **each** `Livewire::test('pages::...')`. It only
   applies to the next call; without it you only get the placeholder and no YNAB requests are made.
-- Card import: bind a fake with `app()->instance(TransactionExtractor::class, ...)` (see `CardImportPageTest`).
-  `ClaudeTransactionExtractor` takes a PSR-18 transporter, so a Guzzle `MockHandler` can check the real SDK request.
+- Import: bind a fake with `app()->instance(TransactionExtractor::class, ...)` (see `ImportPageTest`).
+  `ScreenshotReader` takes a PSR-18 transporter, so a Guzzle `MockHandler` can check the real SDK request.
   The Anthropic SDK doesn't use the `Http` facade.
 - PHPStan needs `--memory-limit=1G` because of the Anthropic SDK. `composer test` already passes it.
 - Assert the outgoing PATCH payload (`Http::assertSent`) for anything that writes to YNAB.

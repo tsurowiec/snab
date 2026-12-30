@@ -9,7 +9,7 @@ use Illuminate\Support\Facades\Auth;
 use Livewire\Attributes\Title;
 use Livewire\Component;
 
-/** Per-user Anthropic API key (stored encrypted), used by Card Import to read screenshots. */
+/** Per-user Anthropic API key (stored encrypted), used by Import to read screenshots. */
 new #[Title('AI settings')] class extends Component {
     /** Only holds a newly typed key until it's saved — the stored key is never sent to the browser. */
     public string $apiKey = '';

@@ -19,8 +19,8 @@ Then open **Settings → YNAB**:
 3. Enable your foreign-currency accounts and set their currencies.
 4. Optionally use **Skip existing** so only new transactions show up.
 
-For **Card import**, paste an Anthropic API key in **Settings → AI**. Then upload Revolut screenshots under
-Tools → Card import.
+For **Import**, paste an Anthropic API key in **Settings → AI** and choose a bank (Revolut, Alior) for your YNAB accounts in
+**Settings → YNAB → Import accounts**. Then pick an account under Tools → Import and upload its screenshots.
 
 On a phone, open the site and use **Add to Home Screen** to install it.
 

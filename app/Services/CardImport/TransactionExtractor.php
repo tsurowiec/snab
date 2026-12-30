@@ -3,8 +3,9 @@
 namespace App\Services\CardImport;
 
 use App\Models\User;
+use App\Services\CardImport\Banks\Bank;
 
-/** Reads card transactions from a screenshot. Bound to ClaudeTransactionExtractor; tests bind a fake. */
+/** Reads transactions from a screenshot of the given bank's app. Bound to ClaudeTransactionExtractor; tests bind a fake. */
 interface TransactionExtractor
 {
     /**
@@ -12,5 +13,5 @@ interface TransactionExtractor
      *
      * @throws ExtractionException
      */
-    public function extract(User $user, string $imageBytes, string $mimeType): array;
+    public function extract(User $user, Bank $bank, string $imageBytes, string $mimeType): array;
 }

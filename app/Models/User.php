@@ -87,6 +87,14 @@ class User extends Authenticatable implements PasskeyUser
     }
 
     /**
+     * @return HasMany<ImportAccount, $this>
+     */
+    public function importAccounts(): HasMany
+    {
+        return $this->hasMany(ImportAccount::class)->withoutGlobalScope('user');
+    }
+
+    /**
      * @return HasMany<LlmUsage, $this>
      */
     public function llmUsages(): HasMany
@@ -128,7 +136,7 @@ class User extends Authenticatable implements PasskeyUser
         return $this->ynabToken() !== null;
     }
 
-    /** The user's Anthropic API key (stored encrypted with APP_KEY), used by Card Import. */
+    /** The user's Anthropic API key (stored encrypted with APP_KEY), used by Import. */
     public function anthropicApiKey(): ?string
     {
         return $this->encryptedSetting(Setting::ANTHROPIC_API_KEY);

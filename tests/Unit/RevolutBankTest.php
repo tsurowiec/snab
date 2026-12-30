@@ -1,9 +1,9 @@
 <?php
 
-use App\Services\CardImport\ClaudeTransactionExtractor;
+use App\Services\CardImport\Banks\RevolutBank;
 
 it('parses rows into milliunit DTOs', function () {
-    $rows = ClaudeTransactionExtractor::parse(['transactions' => [
+    $rows = (new RevolutBank)->parse(['transactions' => [
         ['date' => '2026-11-15', 'time' => '14:32', 'merchant' => 'Lidl', 'amount' => '-42.50', 'currency' => 'pln', 'original_amount' => null, 'original_currency' => null, 'status' => 'completed'],
         ['date' => '2026-11-14', 'time' => '09:05', 'merchant' => 'Booking.com', 'amount' => '-1 234,56', 'currency' => 'PLN', 'original_amount' => '-285.00', 'original_currency' => 'EUR', 'status' => 'pending'],
         ['date' => '2026-11-14', 'time' => '08:00', 'merchant' => 'Refund', 'amount' => '10', 'currency' => 'PLN', 'original_amount' => null, 'original_currency' => null, 'status' => 'weird'],
@@ -22,7 +22,7 @@ it('parses rows into milliunit DTOs', function () {
 });
 
 it('skips rows it cannot parse', function () {
-    $rows = ClaudeTransactionExtractor::parse(['transactions' => [
+    $rows = (new RevolutBank)->parse(['transactions' => [
         ['date' => 'yesterday', 'time' => '14:32', 'merchant' => 'Lidl', 'amount' => '-1', 'currency' => 'PLN'],
         ['date' => '2026-11-15', 'time' => '14:32', 'merchant' => '', 'amount' => '-1', 'currency' => 'PLN'],
         ['date' => '2026-11-15', 'time' => '14:32', 'merchant' => 'Lidl', 'amount' => 'abc', 'currency' => 'PLN'],
@@ -30,11 +30,11 @@ it('skips rows it cannot parse', function () {
     ]]);
 
     expect($rows)->toBe([])
-        ->and(ClaudeTransactionExtractor::parse([]))->toBe([]);
+        ->and((new RevolutBank)->parse([]))->toBe([]);
 });
 
 it('skips rows without an amount, like card verifications', function () {
-    $rows = ClaudeTransactionExtractor::parse(['transactions' => [
+    $rows = (new RevolutBank)->parse(['transactions' => [
         ['date' => '2026-11-19', 'time' => '13:21', 'merchant' => 'Amazon Prime', 'amount' => '-69', 'currency' => 'PLN', 'original_amount' => null, 'original_currency' => null, 'status' => 'completed'],
         ['date' => '2026-11-19', 'time' => '13:20', 'merchant' => 'Amazon Prime', 'amount' => '0.00', 'currency' => 'PLN', 'original_amount' => null, 'original_currency' => null, 'status' => 'completed'],
         ['date' => '2026-11-19', 'time' => '13:20', 'merchant' => 'Amazon Prime', 'amount' => '', 'currency' => 'PLN', 'original_amount' => null, 'original_currency' => null, 'status' => 'completed'],
@@ -45,7 +45,7 @@ it('skips rows without an amount, like card verifications', function () {
 });
 
 it('drops the original amount when its currency is missing', function () {
-    $rows = ClaudeTransactionExtractor::parse(['transactions' => [
+    $rows = (new RevolutBank)->parse(['transactions' => [
         ['date' => '2026-11-15', 'time' => '14:32', 'merchant' => 'X', 'amount' => '-1', 'currency' => 'PLN', 'original_amount' => '-2', 'original_currency' => null, 'status' => 'completed'],
     ]]);
 
@@ -53,7 +53,7 @@ it('drops the original amount when its currency is missing', function () {
 });
 
 it('swaps amounts when the PLN amount was returned as the original', function () {
-    $rows = ClaudeTransactionExtractor::parse(['transactions' => [
+    $rows = (new RevolutBank)->parse(['transactions' => [
         ['date' => '2026-11-15', 'time' => '14:32', 'merchant' => 'Booking.com', 'amount' => '-285.00', 'currency' => 'EUR', 'original_amount' => '-1234.56', 'original_currency' => 'PLN', 'status' => 'completed'],
     ]]);
 
@@ -65,7 +65,7 @@ it('swaps amounts when the PLN amount was returned as the original', function ()
 });
 
 it('flags a non-PLN main amount and does not preselect it', function () {
-    $rows = ClaudeTransactionExtractor::parse(['transactions' => [
+    $rows = (new RevolutBank)->parse(['transactions' => [
         ['date' => '2026-11-15', 'time' => '14:32', 'merchant' => 'Shop', 'amount' => '-10.00', 'currency' => 'EUR', 'original_amount' => null, 'original_currency' => null, 'status' => 'completed'],
     ]]);
 

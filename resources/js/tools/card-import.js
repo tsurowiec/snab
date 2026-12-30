@@ -1,5 +1,5 @@
 /**
- * Card import: paste screenshots instead of picking files.
+ * Import: paste screenshots instead of picking files.
  * - Ctrl/⌘+V anywhere on the page (desktop)
  * - the paste box (iOS/Android only offer "Paste" inside an editable field)
  * - "Paste from clipboard" button via the async Clipboard API (secure contexts only)

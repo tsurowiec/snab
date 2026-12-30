@@ -10,7 +10,7 @@ final readonly class ExtractedTransaction
 {
     public const STATUSES = ['completed', 'pending', 'declined', 'reverted'];
 
-    /** The Revolut credit card is always billed in PLN; any other currency is the original amount of a foreign purchase. */
+    /** Imported accounts are always in PLN; any other currency is the original amount of a foreign purchase. */
     public const ACCOUNT_CURRENCY = 'PLN';
 
     public function __construct(
@@ -21,11 +21,24 @@ final readonly class ExtractedTransaction
         public ?int $originalAmount = null,
         public ?string $originalCurrency = null,
         public string $status = 'completed',
+        public bool $hasTime = true,
+        public int $occurrence = 1,
     ) {}
 
     public function hash(): string
     {
-        return CardTransaction::hashFor($this->occurredAt, $this->amount, $this->currency, $this->description);
+        return $this->hasTime
+            ? CardTransaction::hashFor($this->occurredAt, $this->amount, $this->currency, $this->description)
+            : CardTransaction::hashForDate($this->occurredAt, $this->amount, $this->description, $this->occurrence);
+    }
+
+    /** The Nth identical row of a day. Only affects the hash of rows without a time. */
+    public function withOccurrence(int $occurrence): self
+    {
+        return new self(
+            $this->occurredAt, $this->description, $this->amount, $this->currency,
+            $this->originalAmount, $this->originalCurrency, $this->status, $this->hasTime, $occurrence,
+        );
     }
 
     /** Declined/reverted rows never moved money, and a non-PLN main amount is a misread, so neither is selected by default. */
@@ -40,7 +53,7 @@ final readonly class ExtractedTransaction
     }
 
     /**
-     * @return array{occurredAt: string, description: string, amount: int, currency: string, originalAmount: int|null, originalCurrency: string|null, status: string, hash: string}
+     * @return array{occurredAt: string, description: string, amount: int, currency: string, originalAmount: int|null, originalCurrency: string|null, status: string, hasTime: bool, occurrence: int, hash: string}
      */
     public function toArray(): array
     {
@@ -52,12 +65,14 @@ final readonly class ExtractedTransaction
             'originalAmount' => $this->originalAmount,
             'originalCurrency' => $this->originalCurrency,
             'status' => $this->status,
+            'hasTime' => $this->hasTime,
+            'occurrence' => $this->occurrence,
             'hash' => $this->hash(),
         ];
     }
 
     /**
-     * @param  array{occurredAt: string, description: string, amount: int, currency: string, originalAmount?: int|null, originalCurrency?: string|null, status?: string}  $row
+     * @param  array{occurredAt: string, description: string, amount: int, currency: string, originalAmount?: int|null, originalCurrency?: string|null, status?: string, hasTime?: bool, occurrence?: int}  $row
      */
     public static function fromArray(array $row): self
     {
@@ -69,6 +84,8 @@ final readonly class ExtractedTransaction
             originalAmount: $row['originalAmount'] ?? null,
             originalCurrency: $row['originalCurrency'] ?? null,
             status: $row['status'] ?? 'completed',
+            hasTime: $row['hasTime'] ?? true,
+            occurrence: $row['occurrence'] ?? 1,
         );
     }
 }

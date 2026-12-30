@@ -3,9 +3,10 @@
 use Anthropic\Client;
 use App\Models\LlmUsage;
 use App\Models\User;
-use App\Services\AliorPayees\ClaudePayeeExtractor;
 use App\Services\Anthropic\ScreenshotReader;
 use App\Services\Anthropic\UsageRecorder;
+use App\Services\CardImport\Banks\AliorBank;
+use App\Services\CardImport\Banks\RevolutBank;
 use App\Services\CardImport\ClaudeTransactionExtractor;
 use App\Services\CardImport\ExtractionException;
 use GuzzleHttp\Client as Guzzle;
@@ -25,7 +26,7 @@ function claudeWithResponses(array $responses, array &$history): ClaudeTransacti
     $stack = HandlerStack::create(new MockHandler($responses));
     $stack->push(Middleware::history($history));
 
-    return new ClaudeTransactionExtractor(app(UsageRecorder::class), new Guzzle(['handler' => $stack, 'http_errors' => false]));
+    return new ClaudeTransactionExtractor(new ScreenshotReader(app(UsageRecorder::class), new Guzzle(['handler' => $stack, 'http_errors' => false])));
 }
 
 /** @param  array<string, mixed>  $usage */
@@ -47,7 +48,7 @@ it('sends the screenshot with a strict JSON schema and parses the reply', functi
         ['date' => '2026-11-16', 'time' => '08:15', 'merchant' => 'Żabka', 'amount' => '-12.99', 'currency' => 'PLN', 'original_amount' => null, 'original_currency' => null, 'status' => 'completed'],
     ]]))], $history);
 
-    $rows = $extractor->extract(User::factory()->withAnthropicKey('sk-ant-key')->create(), 'PNGBYTES', 'image/png');
+    $rows = $extractor->extract(User::factory()->withAnthropicKey('sk-ant-key')->create(), new RevolutBank, 'PNGBYTES', 'image/png');
 
     expect($rows)->toHaveCount(1)
         ->and($rows[0]->description)->toBe('Żabka')
@@ -71,7 +72,7 @@ it('reports refusals, truncation and auth errors', function (Response $response,
     $history = [];
 
     expect(fn () => claudeWithResponses([$response], $history)
-        ->extract(User::factory()->withAnthropicKey()->create(), 'x', 'image/png'))
+        ->extract(User::factory()->withAnthropicKey()->create(), new RevolutBank, 'x', 'image/png'))
         ->toThrow(ExtractionException::class, $message);
 })->with([
     'refusal' => [fn () => claudeMessage('', 'refusal'), 'declined'],
@@ -82,20 +83,20 @@ it('reports refusals, truncation and auth errors', function (Response $response,
 it('requires an API key', function () {
     $history = [];
 
-    expect(fn () => claudeWithResponses([], $history)->extract(User::factory()->create(), 'x', 'image/png'))
+    expect(fn () => claudeWithResponses([], $history)->extract(User::factory()->create(), new RevolutBank, 'x', 'image/png'))
         ->toThrow(ExtractionException::class, 'No Anthropic API key');
 });
 
 it('builds a working SDK client without an injected transporter', function () {
     // Regression: passing transporter => null broke the SDK's HTTP client discovery (AssertionError).
-    expect(app(ClaudeTransactionExtractor::class)->client('sk-ant-key'))->toBeInstanceOf(Client::class);
+    expect(app(ScreenshotReader::class)->client('sk-ant-key'))->toBeInstanceOf(Client::class);
 });
 
 it('records token usage and cost for every call', function () {
     $history = [];
     $user = User::factory()->withAnthropicKey()->create();
 
-    claudeWithResponses([claudeMessage('{"transactions": []}')], $history)->extract($user, 'x', 'image/png');
+    claudeWithResponses([claudeMessage('{"transactions": []}')], $history)->extract($user, new RevolutBank, 'x', 'image/png');
 
     $usage = $user->llmUsages()->sole();
     expect($usage->feature)->toBe(LlmUsage::FEATURE_CARD_IMPORT)
@@ -110,7 +111,7 @@ it('records usage even when the reply is unusable', function () {
     $user = User::factory()->withAnthropicKey()->create();
 
     try {
-        claudeWithResponses([claudeMessage('{"transactions": [', 'max_tokens')], $history)->extract($user, 'x', 'image/png');
+        claudeWithResponses([claudeMessage('{"transactions": [', 'max_tokens')], $history)->extract($user, new RevolutBank, 'x', 'image/png');
     } catch (ExtractionException) {
     }
 
@@ -127,28 +128,25 @@ it('prices each model separately after a fallback', function () {
             ['type' => 'message', 'model' => 'claude-sonnet-5-5', 'input_tokens' => 2000, 'output_tokens' => 100, 'cache_creation_input_tokens' => 0, 'cache_read_input_tokens' => 0],
             ['type' => 'fallback_message', 'model' => 'claude-sonnet-5', 'input_tokens' => 2000, 'output_tokens' => 500, 'cache_creation_input_tokens' => 0, 'cache_read_input_tokens' => 0],
         ],
-    ])], $history)->extract($user, 'x', 'image/png');
+    ])], $history)->extract($user, new RevolutBank, 'x', 'image/png');
 
     $usage = $user->llmUsages()->sole();
     expect($usage->model)->toBe('claude-sonnet-5')
         ->and($usage->cost_micros)->toBe(2000 * 2 + 100 * 10 + 2000 * 2 + 500 * 10);
 });
 
-it('reads Alior screenshots with their own prompt and records usage under alior_payees', function () {
+it('reads Alior screenshots with their own prompt and schema', function () {
     $history = [];
-    $stack = HandlerStack::create(new MockHandler([claudeMessage(json_encode(['transactions' => [
-        ['date' => '2026-11-15', 'merchant' => 'Lidl', 'amount' => '-42,50'],
-    ]]))]));
-    $stack->push(Middleware::history($history));
-    $extractor = new ClaudePayeeExtractor(new ScreenshotReader(app(UsageRecorder::class), new Guzzle(['handler' => $stack, 'http_errors' => false])));
     $user = User::factory()->withAnthropicKey()->create();
 
-    $rows = $extractor->extract($user, 'PNG', 'image/png');
+    $rows = claudeWithResponses([claudeMessage(json_encode(['transactions' => [
+        ['date' => '2026-11-15', 'merchant' => 'Lidl', 'amount' => '-42,50'],
+    ]]))], $history)->extract($user, new AliorBank, 'PNG', 'image/png');
     $body = json_decode((string) $history[0]['request']->getBody(), true);
 
-    expect($rows[0]->merchant)->toBe('Lidl')
+    expect($rows[0]->description)->toBe('Lidl')
         ->and($rows[0]->amount)->toBe(-42500)
         ->and($body['system'])->toContain('Alior')
         ->and($body['output_config']['format']['schema']['properties']['transactions']['items']['required'])->toBe(['date', 'merchant', 'amount'])
-        ->and($user->llmUsages()->sole()->feature)->toBe(LlmUsage::FEATURE_ALIOR_PAYEES);
+        ->and($user->llmUsages()->sole()->feature)->toBe(LlmUsage::FEATURE_CARD_IMPORT);
 });

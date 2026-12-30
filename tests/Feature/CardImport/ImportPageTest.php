@@ -1,8 +1,9 @@
 <?php
 
 use App\Models\CardTransaction;
-use App\Models\Setting;
+use App\Models\ImportAccount;
 use App\Models\User;
+use App\Services\CardImport\Banks\Bank;
 use App\Services\CardImport\ExtractedTransaction;
 use App\Services\CardImport\ExtractionException;
 use App\Services\CardImport\TransactionExtractor;
@@ -18,12 +19,16 @@ function fakeExtractor(array|ExtractionException $result): void
     {
         public int $calls = 0;
 
+        /** @var list<string> */
+        public array $banks = [];
+
         /** @param list<ExtractedTransaction>|ExtractionException $result */
         public function __construct(private array|ExtractionException $result) {}
 
-        public function extract(User $user, string $imageBytes, string $mimeType): array
+        public function extract(User $user, Bank $bank, string $imageBytes, string $mimeType): array
         {
             $this->calls++;
+            $this->banks[] = $bank->key();
             $user->llmUsages()->create(['feature' => 'card_import', 'model' => 'claude-sonnet-5-5', 'input_tokens' => 3000, 'output_tokens' => 1000, 'cost_micros' => 16000]);
             if ($this->result instanceof ExtractionException) {
                 throw $this->result;
@@ -43,15 +48,18 @@ function screenshotRows(): array
     ];
 }
 
-beforeEach(fn () => $this->user = User::factory()->withAnthropicKey()->create());
+beforeEach(function () {
+    $this->user = User::factory()->withAnthropicKey()->create();
+    $this->account = ImportAccount::factory()->for($this->user)->create(['ynab_id' => 'acc-revolut', 'name' => 'Revolut CC']);
+});
 
 it('redirects guests to login', function () {
-    $this->get(route('card-import.index'))->assertRedirect(route('login'));
+    $this->get(route('import.index'))->assertRedirect(route('login'));
 });
 
 it('warns when no API key is set', function () {
     Livewire::actingAs(User::factory()->create())
-        ->test('pages::tools.card-import.index')
+        ->test('pages::tools.import.index')
         ->assertSee('No Anthropic API key set');
 });
 
@@ -59,7 +67,7 @@ it('extracts, reviews and saves only the selected new rows', function () {
     fakeExtractor(screenshotRows());
 
     $page = Livewire::actingAs($this->user)
-        ->test('pages::tools.card-import.index')
+        ->test('pages::tools.import.index')
         ->set('screenshots', [UploadedFile::fake()->image('revolut.png')])
         ->call('extract')
         ->assertHasNoErrors()
@@ -82,7 +90,7 @@ it('marks rows that were already imported', function () {
     fakeExtractor(screenshotRows());
 
     $upload = fn () => Livewire::actingAs($this->user)
-        ->test('pages::tools.card-import.index')
+        ->test('pages::tools.import.index')
         ->set('screenshots', [UploadedFile::fake()->image('revolut.png')])
         ->call('extract');
 
@@ -99,7 +107,7 @@ it('shows extraction errors', function () {
     fakeExtractor(new ExtractionException('Claude declined to read this image.'));
 
     Livewire::actingAs($this->user)
-        ->test('pages::tools.card-import.index')
+        ->test('pages::tools.import.index')
         ->set('screenshots', [UploadedFile::fake()->image('revolut.png')])
         ->call('extract')
         ->assertSee('revolut.png: Claude declined to read this image.')
@@ -110,7 +118,7 @@ it('rejects non-image uploads', function () {
     fakeExtractor([]);
 
     Livewire::actingAs($this->user)
-        ->test('pages::tools.card-import.index')
+        ->test('pages::tools.import.index')
         ->set('screenshots', [UploadedFile::fake()->create('notes.pdf', 10, 'application/pdf')])
         ->call('extract')
         ->assertHasErrors('screenshots.0');
@@ -122,7 +130,7 @@ it('lists imported transactions', function () {
     ]);
 
     Livewire::actingAs($this->user)
-        ->test('pages::tools.card-import.index')
+        ->test('pages::tools.import.index')
         ->assertSee('Paste a screenshot')
         ->assertSeeHtml('x-data="cardImportPaste"')
         ->assertSee('Old coffee')
@@ -133,7 +141,7 @@ it('shows each transaction once when screenshots overlap', function () {
     fakeExtractor(screenshotRows());
 
     $page = Livewire::actingAs($this->user)
-        ->test('pages::tools.card-import.index')
+        ->test('pages::tools.import.index')
         ->set('screenshots', [UploadedFile::fake()->image('a.png'), UploadedFile::fake()->image('b.png')])
         ->call('extract');
 
@@ -145,7 +153,7 @@ it('starts each extraction with no leftover screenshots', function () {
     fakeExtractor(screenshotRows());
 
     Livewire::actingAs($this->user)
-        ->test('pages::tools.card-import.index')
+        ->test('pages::tools.import.index')
         ->set('screenshots', [UploadedFile::fake()->image('a.png')])
         ->call('extract')
         ->assertSet('screenshots', [])
@@ -159,7 +167,7 @@ it('starts each extraction with no leftover screenshots', function () {
 describe('sending to YNAB', function () {
     beforeEach(function () {
         $this->user = User::factory()->withAnthropicKey()->withYnabToken()->create();
-        $this->user->setSetting(Setting::CARD_IMPORT_YNAB_ACCOUNT, 'acc-revolut');
+        ImportAccount::factory()->for($this->user)->create(['ynab_id' => 'acc-revolut']);
     });
 
     it('sends saved transactions to YNAB in the same step', function () {
@@ -167,7 +175,7 @@ describe('sending to YNAB', function () {
         fakeApis();
 
         Livewire::actingAs($this->user)
-            ->test('pages::tools.card-import.index')
+            ->test('pages::tools.import.index')
             ->set('screenshots', [UploadedFile::fake()->image('revolut.png')])
             ->call('extract')
             ->assertSee('Save & send 2 to YNAB')
@@ -194,7 +202,7 @@ describe('sending to YNAB', function () {
         });
 
         $page = Livewire::actingAs($this->user)
-            ->test('pages::tools.card-import.index')
+            ->test('pages::tools.import.index')
             ->set('screenshots', [UploadedFile::fake()->image('revolut.png')])
             ->call('extract')
             ->call('save')
@@ -214,7 +222,7 @@ it('asks to set up YNAB when transactions are not sent', function () {
     CardTransaction::factory()->for($this->user)->create();
 
     Livewire::actingAs($this->user)
-        ->test('pages::tools.card-import.index')
+        ->test('pages::tools.import.index')
         ->assertSee('Not sent to YNAB yet')
         ->assertSee('not sent');
 });
@@ -223,10 +231,78 @@ it('marks rows whose main amount is not PLN', function () {
     fakeExtractor([new ExtractedTransaction(CarbonImmutable::parse('2026-11-15 14:32'), 'Shop', -10000, 'EUR')]);
 
     $page = Livewire::actingAs($this->user)
-        ->test('pages::tools.card-import.index')
+        ->test('pages::tools.import.index')
         ->set('screenshots', [UploadedFile::fake()->image('revolut.png')])
         ->call('extract')
         ->assertSee('not PLN');
 
     expect($page->get('rows')[0]['selected'])->toBeFalse();
+});
+
+it('redirects the old tool URLs', function (string $url) {
+    $this->actingAs($this->user)->get($url)->assertRedirect('/import');
+})->with(['/card-import', '/alior-payees']);
+
+describe('choosing the account', function () {
+    it('links to the settings when no account is set up', function () {
+        $this->account->delete();
+
+        Livewire::actingAs($this->user)
+            ->test('pages::tools.import.index')
+            ->assertSee('No import accounts set up')
+            ->assertSet('accountId', '');
+    });
+
+    it('preselects the only account', function () {
+        Livewire::actingAs($this->user)->test('pages::tools.import.index')->assertSet('accountId', (string) $this->account->id);
+    });
+
+    it('preselects the account used last', function () {
+        $alior = ImportAccount::factory()->alior()->for($this->user)->create();
+        $page = fn () => Livewire::actingAs($this->user)->test('pages::tools.import.index');
+
+        $page()->assertSet('accountId', '');
+
+        CardTransaction::factory()->for($this->user)->create(['ynab_account_id' => $alior->ynab_id]);
+        $page()->assertSet('accountId', (string) $alior->id);
+    });
+
+    it('requires one of the user\'s own accounts', function () {
+        fakeExtractor(screenshotRows());
+        $foreign = ImportAccount::factory()->create();
+
+        foreach (['', (string) $foreign->id] as $id) {
+            Livewire::actingAs($this->user)
+                ->test('pages::tools.import.index')
+                ->set('accountId', $id)
+                ->set('screenshots', [UploadedFile::fake()->image('a.png')])
+                ->call('extract')
+                ->assertHasErrors('accountId')
+                ->assertSet('rows', []);
+        }
+
+        expect(app(TransactionExtractor::class)->calls)->toBe(0);
+    });
+
+    it('reads with the bank of the chosen account and saves into it', function () {
+        fakeExtractor([
+            new ExtractedTransaction(CarbonImmutable::parse('2026-11-15'), 'Kiosk', -5000, 'PLN', hasTime: false),
+            new ExtractedTransaction(CarbonImmutable::parse('2026-11-15'), 'Kiosk', -5000, 'PLN', hasTime: false),
+        ]);
+        $alior = ImportAccount::factory()->alior()->for($this->user)->create(['ynab_id' => 'acc-alior', 'name' => 'Alior ROR']);
+
+        Livewire::actingAs($this->user)
+            ->test('pages::tools.import.index')
+            ->set('accountId', (string) $alior->id)
+            ->set('screenshots', [UploadedFile::fake()->image('a.png')])
+            ->call('extract')
+            ->assertCount('rows', 2)
+            ->set('accountId', (string) $this->account->id) // switching during review must not move the rows
+            ->call('save')
+            ->assertSeeText('· Alior ROR')
+            ->assertDontSee('00:00');
+
+        expect(app(TransactionExtractor::class)->banks)->toBe(['alior'])
+            ->and($this->user->cardTransactions()->pluck('ynab_account_id')->all())->toBe(['acc-alior', 'acc-alior']);
+    });
 });

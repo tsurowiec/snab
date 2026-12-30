@@ -3,14 +3,16 @@
 namespace App\Services\CardImport;
 
 use App\Models\CardTransaction;
-use App\Models\Setting;
 use App\Models\User;
+use App\Services\Ynab\YnabClient;
 use App\Services\Ynab\YnabClientFactory;
 use App\Services\Ynab\YnabException;
+use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Str;
 
 /**
- * Sends the user's not-yet-recorded card transactions to the YNAB account chosen in Settings → YNAB.
+ * Sends the user's not-yet-recorded card transactions to the YNAB account each was imported into.
  * They are created unapproved and uncleared, as new imports to review in YNAB. Each one carries an
  * import_id derived from the dedup hash, so YNAB never creates the same transaction twice either.
  */
@@ -20,37 +22,67 @@ class YnabExporter
 
     public function __construct(private readonly YnabClientFactory $ynab) {}
 
-    public function accountId(User $user): ?string
-    {
-        return $user->setting(Setting::CARD_IMPORT_YNAB_ACCOUNT);
-    }
-
     public function pendingCount(User $user): int
     {
-        return $user->cardTransactions()->where('status', CardTransaction::STATUS_NEW)->count();
+        return $this->pending($user)->count();
     }
 
     /**
+     * Rows stored before an account could be chosen have none ('') and are never sent.
+     *
+     * @return HasMany<CardTransaction, User>
+     */
+    private function pending(User $user): HasMany
+    {
+        return $user->cardTransactions()
+            ->where('status', CardTransaction::STATUS_NEW)
+            ->where('ynab_account_id', '!=', '');
+    }
+
+    /**
+     * An account YNAB refuses doesn't stop the others; the first error is thrown once all were tried.
+     *
      * @return array{sent: int, alreadyInYnab: int}
      *
      * @throws YnabException
      */
     public function export(User $user): array
     {
-        $accountId = $this->accountId($user)
-            ?? throw new YnabException(__('Choose the YNAB account for card transactions in Settings → YNAB.'));
-
         $client = $this->ynab->forUser($user);
         $planId = $user->ynabPlanId();
         $sent = 0;
         $alreadyInYnab = 0;
+        $error = null;
 
-        $pending = $user->cardTransactions()
-            ->where('status', CardTransaction::STATUS_NEW)
-            ->orderBy('occurred_at')
-            ->get();
+        foreach ($this->pending($user)->orderBy('occurred_at')->get()->groupBy('ynab_account_id') as $accountId => $transactions) {
+            try {
+                $result = $this->send($client, $planId, (string) $accountId, $transactions);
+                $sent += $result['sent'];
+                $alreadyInYnab += $result['alreadyInYnab'];
+            } catch (YnabException $e) {
+                $error ??= $e;
+            }
+        }
 
-        foreach ($pending->chunk(self::CHUNK) as $chunk) {
+        if ($error !== null) {
+            throw $error;
+        }
+
+        return ['sent' => $sent, 'alreadyInYnab' => $alreadyInYnab];
+    }
+
+    /**
+     * @param  Collection<int, CardTransaction>  $transactions
+     * @return array{sent: int, alreadyInYnab: int}
+     *
+     * @throws YnabException
+     */
+    private function send(YnabClient $client, string $planId, string $accountId, Collection $transactions): array
+    {
+        $sent = 0;
+        $alreadyInYnab = 0;
+
+        foreach ($transactions->chunk(self::CHUNK) as $chunk) {
             /** @var array<string, CardTransaction> $byImportId */
             $byImportId = $chunk->keyBy(fn (CardTransaction $t): string => $t->importId())->all();
 

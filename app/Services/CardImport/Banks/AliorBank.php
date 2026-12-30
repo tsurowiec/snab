@@ -1,16 +1,17 @@
 <?php
 
-namespace App\Services\AliorPayees;
+namespace App\Services\CardImport\Banks;
 
-use App\Models\LlmUsage;
-use App\Models\User;
 use App\Services\Anthropic\ScreenshotReader;
+use App\Services\CardImport\ExtractedTransaction;
 use Carbon\CarbonImmutable;
 use Carbon\Exceptions\InvalidFormatException;
 
-/** Sends an Alior app screenshot to Claude and gets date, merchant and amount of each transaction back. */
-class ClaudePayeeExtractor implements PayeeExtractor
+/** Alior Bank account in PLN. Rows show only the date, no time. */
+class AliorBank implements Bank
 {
+    public const KEY = 'alior';
+
     private const SYSTEM = <<<'TXT'
         You read screenshots of the Alior Bank app's (Poland) transaction history and return the transactions as JSON.
 
@@ -41,28 +42,27 @@ class ClaudePayeeExtractor implements PayeeExtractor
         - If the image is not an Alior transaction list, return an empty list.
         TXT;
 
-    public function __construct(private readonly ScreenshotReader $reader) {}
-
-    public function extract(User $user, string $imageBytes, string $mimeType): array
+    public function key(): string
     {
-        return self::parse($this->reader->read(
-            $user,
-            LlmUsage::FEATURE_ALIOR_PAYEES,
-            self::SYSTEM,
-            'Today is '.CarbonImmutable::now()->format('l, Y-m-d').'. Extract the transactions.',
-            self::schema(),
-            $imageBytes,
-            $mimeType,
-        ));
+        return self::KEY;
     }
 
-    /**
-     * Turn the structured response into DTOs. Rows that can't be parsed are skipped.
-     *
-     * @param  array<mixed>  $data
-     * @return list<AliorRow>
-     */
-    public static function parse(array $data): array
+    public function label(): string
+    {
+        return 'Alior';
+    }
+
+    public function hasTime(): bool
+    {
+        return false;
+    }
+
+    public function systemPrompt(): string
+    {
+        return self::SYSTEM;
+    }
+
+    public function parse(array $data): array
     {
         $rows = is_array($data['transactions'] ?? null) ? $data['transactions'] : [];
         $result = [];
@@ -84,14 +84,13 @@ class ClaudePayeeExtractor implements PayeeExtractor
                 continue;
             }
 
-            $result[] = new AliorRow($date, $merchant, $amount);
+            $result[] = new ExtractedTransaction($date, $merchant, $amount, ExtractedTransaction::ACCOUNT_CURRENCY, hasTime: false);
         }
 
         return $result;
     }
 
-    /** @return array<string, mixed> */
-    private static function schema(): array
+    public function schema(): array
     {
         return [
             'type' => 'object',

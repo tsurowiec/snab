@@ -2,11 +2,13 @@
 
 use App\Models\Setting;
 use App\Models\YnabAccount;
+use App\Services\CardImport\Banks\Banks;
 use App\Services\Ynab\YnabClient;
 use App\Services\Ynab\YnabClientFactory;
 use App\Services\Ynab\YnabException;
 use Flux\Flux;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Validation\Rule;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Title;
 use Livewire\Component;
@@ -39,18 +41,13 @@ new #[Title('YNAB settings')] class extends Component {
     /** Form state keyed by YNAB account id: @var array<string, array{enabled: bool, currency: string}> */
     public array $selection = [];
 
-    /** YNAB account that Card import sends transactions to ('' = not chosen). */
-    public string $cardImportAccountId = '';
-
-    /** YNAB account that Alior payees works on ('' = not chosen). */
-    public string $aliorAccountId = '';
+    /** Bank type per YNAB account id ('' = not imported): @var array<string, string> */
+    public array $importTypes = [];
 
     public function mount(): void
     {
         $this->configured = Auth::user()->hasYnabToken();
         $this->planId = Auth::user()->ynabPlanId();
-        $this->cardImportAccountId = (string) Auth::user()->setting(Setting::CARD_IMPORT_YNAB_ACCOUNT);
-        $this->aliorAccountId = (string) Auth::user()->setting(Setting::ALIOR_YNAB_ACCOUNT);
 
         if ($this->configured) {
             $this->loadRemote();
@@ -121,8 +118,11 @@ new #[Title('YNAB settings')] class extends Component {
         }
 
         $local = Auth::user()->ynabAccounts()->get()->keyBy('ynab_id');
+        $types = Auth::user()->importAccounts()->pluck('type', 'ynab_id');
         $this->selection = [];
+        $this->importTypes = [];
         foreach ($this->remoteAccounts as $a) {
+            $this->importTypes[$a['id']] = (string) $types->get($a['id']);
             $this->selection[$a['id']] = [
                 'enabled' => (bool) $local->get($a['id'])?->enabled,
                 'currency' => $local->get($a['id'])?->currency ?? 'EUR',
@@ -141,32 +141,24 @@ new #[Title('YNAB settings')] class extends Component {
         Flux::toast(variant: 'success', text: __('Budget saved.'));
     }
 
-    public function saveCardImportAccount(): void
+    public function saveImportAccounts(): void
     {
-        $this->validate(['cardImportAccountId' => ['nullable', 'string', 'in:'.implode(',', array_column($this->remoteAccounts, 'id'))]]);
+        $this->validate(['importTypes.*' => ['nullable', 'string', Rule::in(array_keys(Banks::all()))]]);
 
         $user = Auth::user();
-        if ($this->cardImportAccountId === '') {
-            $user->settings()->where('key', Setting::CARD_IMPORT_YNAB_ACCOUNT)->delete();
-        } else {
-            $user->setSetting(Setting::CARD_IMPORT_YNAB_ACCOUNT, $this->cardImportAccountId);
+
+        // Only accounts of the loaded budget are touched. Removing a mapping keeps the import history.
+        foreach ($this->remoteAccounts as $a) {
+            $type = $this->importTypes[$a['id']] ?? '';
+
+            if ($type === '') {
+                $user->importAccounts()->where('ynab_id', $a['id'])->delete();
+            } else {
+                $user->importAccounts()->updateOrCreate(['ynab_id' => $a['id']], ['name' => $a['name'], 'type' => $type]);
+            }
         }
 
-        Flux::toast(variant: 'success', text: __('Card import account saved.'));
-    }
-
-    public function saveAliorAccount(): void
-    {
-        $this->validate(['aliorAccountId' => ['nullable', 'string', 'in:'.implode(',', array_column($this->remoteAccounts, 'id'))]]);
-
-        $user = Auth::user();
-        if ($this->aliorAccountId === '') {
-            $user->settings()->where('key', Setting::ALIOR_YNAB_ACCOUNT)->delete();
-        } else {
-            $user->setSetting(Setting::ALIOR_YNAB_ACCOUNT, $this->aliorAccountId);
-        }
-
-        Flux::toast(variant: 'success', text: __('Alior account saved.'));
+        Flux::toast(variant: 'success', text: __('Import accounts saved.'));
     }
 
     public function saveAccounts(): void
@@ -337,37 +329,35 @@ new #[Title('YNAB settings')] class extends Component {
                 </div>
             </form>
 
-            {{-- Card import target account --}}
-            <form wire:submit="saveCardImportAccount" class="flex flex-col gap-4">
+            {{-- Import accounts: YNAB account → bank type --}}
+            <form wire:submit="saveImportAccounts" class="flex flex-col gap-4">
                 <div>
-                    <flux:heading size="lg">{{ __('Card import account') }}</flux:heading>
-                    <flux:text>{{ __('Card transactions read from Revolut screenshots are sent to this account, unapproved, so you can review them in YNAB.') }}</flux:text>
+                    <flux:heading size="lg">{{ __('Import accounts') }}</flux:heading>
+                    <flux:text>{{ __('Choose the bank whose screenshots you import into each account. Use it for accounts without YNAB bank sync: transactions the sync brings in are not recognised as duplicates.') }}</flux:text>
                 </div>
-                <flux:select wire:model="cardImportAccountId" :label="__('YNAB account')" data-test="card-import-account-select">
-                    <flux:select.option value="">{{ __('— Not sent to YNAB —') }}</flux:select.option>
-                    @foreach ($remoteAccounts as $account)
-                        <flux:select.option :value="$account['id']">{{ $account['name'] }} ({{ $account['type'] }})</flux:select.option>
-                    @endforeach
-                </flux:select>
-                <div>
-                    <flux:button type="submit" variant="primary" :disabled="! $configured">{{ __('Save account') }}</flux:button>
-                </div>
-            </form>
 
-            {{-- Alior payees account --}}
-            <form wire:submit="saveAliorAccount" class="flex flex-col gap-4">
-                <div>
-                    <flux:heading size="lg">{{ __('Alior account') }}</flux:heading>
-                    <flux:text>{{ __('Alior payees fixes payees in this account and adds the transactions it is missing.') }}</flux:text>
+                <div class="flex flex-col divide-y divide-zinc-200 rounded-xl border border-zinc-200 dark:divide-zinc-700 dark:border-zinc-700">
+                    @forelse ($remoteAccounts as $account)
+                        <div class="flex items-center gap-3 px-3 py-2.5" wire:key="import-{{ $account['id'] }}">
+                            <div class="min-w-0 flex-1">
+                                <div class="truncate text-sm font-medium">{{ $account['name'] }}</div>
+                                <div class="text-xs text-zinc-500">{{ $account['type'] }}</div>
+                            </div>
+                            <flux:select wire:model="importTypes.{{ $account['id'] }}" size="sm" class="max-w-40" :aria-label="__('Bank for :account', ['account' => $account['name']])">
+                                <flux:select.option value="">{{ __('— Not imported —') }}</flux:select.option>
+                                @foreach (Banks::all() as $bank)
+                                    <flux:select.option :value="$bank->key()">{{ $bank->label() }}</flux:select.option>
+                                @endforeach
+                            </flux:select>
+                        </div>
+                    @empty
+                        <div class="px-3 py-6 text-center text-sm text-zinc-500">{{ __('No YNAB accounts loaded.') }}</div>
+                    @endforelse
                 </div>
-                <flux:select wire:model="aliorAccountId" :label="__('YNAB account')" data-test="alior-account-select">
-                    <flux:select.option value="">{{ __('— Not chosen —') }}</flux:select.option>
-                    @foreach ($remoteAccounts as $account)
-                        <flux:select.option :value="$account['id']">{{ $account['name'] }} ({{ $account['type'] }})</flux:select.option>
-                    @endforeach
-                </flux:select>
+                <flux:error name="importTypes.*" />
+
                 <div>
-                    <flux:button type="submit" variant="primary" :disabled="! $configured">{{ __('Save account') }}</flux:button>
+                    <flux:button type="submit" variant="primary" :disabled="$remoteAccounts === []">{{ __('Save import accounts') }}</flux:button>
                 </div>
             </form>
 

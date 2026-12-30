@@ -1,9 +1,11 @@
 <?php
 
 use App\Models\CardTransaction;
+use App\Models\ImportAccount;
 use App\Models\LlmUsage;
+use App\Services\Anthropic\ScreenshotReader;
+use App\Services\CardImport\Banks\Banks;
 use App\Services\CardImport\CardImportService;
-use App\Services\CardImport\ClaudeTransactionExtractor;
 use App\Services\CardImport\ExtractedTransaction;
 use App\Services\CardImport\ExtractionException;
 use App\Services\CardImport\TransactionExtractor;
@@ -11,8 +13,10 @@ use App\Services\CardImport\YnabExporter;
 use App\Services\Ynab\YnabException;
 use Flux\Flux;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Attributes\Computed;
+use Livewire\Attributes\Locked;
 use Livewire\Attributes\Title;
 use Livewire\Attributes\Validate;
 use Livewire\Component;
@@ -21,17 +25,25 @@ use Livewire\WithFileUploads;
 use Livewire\WithPagination;
 
 /**
- * Card Import: upload Revolut screenshots → Claude extracts the transactions → review → store (deduped by hash).
+ * Import: choose an account → upload its bank's screenshots → Claude extracts the transactions → review → store
+ * (deduped by hash per account) → send to YNAB. The account's bank type decides the prompt.
  * Screenshots are not kept; only the extracted rows are stored.
  */
-new #[Title('Card import')] class extends Component {
+new #[Title('Import')] class extends Component {
     use WithFileUploads, WithPagination;
+
+    /** Chosen ImportAccount id ('' = none). Always resolved through the user's own accounts. */
+    public string $accountId = '';
+
+    /** The account the rows under review were read for, so switching the selector can't move them. */
+    #[Locked]
+    public ?int $reviewAccountId = null;
 
     /** @var list<TemporaryUploadedFile> */
     #[Validate(['screenshots' => ['required', 'array', 'max:10'], 'screenshots.*' => ['image', 'mimes:png,jpg,jpeg,webp,gif', 'max:5120']])]
     public array $screenshots = [];
 
-    /** @var list<array{occurredAt: string, description: string, amount: int, currency: string, originalAmount: int|null, originalCurrency: string|null, status: string, hash: string, wrongCurrency: bool, duplicate: bool, selected: bool}> */
+    /** @var list<array{occurredAt: string, description: string, amount: int, currency: string, originalAmount: int|null, originalCurrency: string|null, status: string, hasTime: bool, occurrence: int, hash: string, wrongCurrency: bool, duplicate: bool, selected: bool}> */
     public array $rows = [];
 
     /** @var list<string> */
@@ -46,7 +58,13 @@ new #[Title('Card import')] class extends Component {
 
     public function mount(): void
     {
-        $this->configured = Auth::user()->hasAnthropicApiKey();
+        $user = Auth::user();
+        $this->configured = $user->hasAnthropicApiKey();
+
+        // Preselect the only account, or the one used last.
+        $lastUsed = $user->cardTransactions()->latest('id')->value('ynab_account_id');
+        $account = $this->accounts->count() === 1 ? $this->accounts->first() : $this->accounts->firstWhere('ynab_id', $lastUsed);
+        $this->accountId = (string) $account?->id;
     }
 
     public function extract(): void
@@ -54,31 +72,34 @@ new #[Title('Card import')] class extends Component {
         $this->validate();
 
         $user = Auth::user();
+        $account = $this->accounts->firstWhere('id', (int) $this->accountId);
+        $bank = $account?->bank();
+        if ($account === null || $bank === null) {
+            $this->addError('accountId', __('Choose an account first.'));
+
+            return;
+        }
+
         $extractor = app(TransactionExtractor::class);
         $this->extractErrors = [];
-        $found = [];
+        $screenshots = [];
         $usageBefore = (int) $user->llmUsages()->max('id');
 
         foreach ($this->screenshots as $file) {
             try {
                 $mime = (string) $file->getMimeType();
-                if (! in_array($mime, ClaudeTransactionExtractor::MIME_TYPES, true)) {
+                if (! in_array($mime, ScreenshotReader::MIME_TYPES, true)) {
                     throw new ExtractionException(__('Unsupported image type :type.', ['type' => $mime]));
                 }
-                array_push($found, ...$extractor->extract($user, (string) $file->get(), $mime));
+                $screenshots[] = $extractor->extract($user, $bank, (string) $file->get(), $mime);
             } catch (ExtractionException $e) {
                 $this->extractErrors[] = $file->getClientOriginalName().': '.$e->getMessage();
             }
         }
 
-        // Overlapping screenshots (or the same image twice) yield identical rows — keep one of each.
-        $unique = [];
-        foreach ($found as $row) {
-            $unique[$row->hash()] ??= $row;
-        }
-        $found = array_values($unique);
-
-        usort($found, fn (ExtractedTransaction $a, ExtractedTransaction $b): int => $b->occurredAt <=> $a->occurredAt);
+        $service = app(CardImportService::class);
+        $found = $service->merge($screenshots);
+        $this->reviewAccountId = $account->id;
 
         $this->rows = array_map(
             fn (array $p): array => [
@@ -87,7 +108,7 @@ new #[Title('Card import')] class extends Component {
                 'duplicate' => $p['duplicate'],
                 'selected' => ! $p['duplicate'] && $p['transaction']->selectedByDefault(),
             ],
-            app(CardImportService::class)->preview($user, $found),
+            $service->preview($account, $found),
         );
 
         $this->screenshots = [];
@@ -100,15 +121,23 @@ new #[Title('Card import')] class extends Component {
 
     public function save(): void
     {
+        $account = $this->accounts->firstWhere('id', $this->reviewAccountId);
+        if ($account === null) {
+            $this->addError('accountId', __('This account is no longer set up for import.'));
+
+            return;
+        }
+
         $selected = array_values(array_map(
             fn (array $row): ExtractedTransaction => ExtractedTransaction::fromArray($row),
             array_filter($this->rows, fn (array $row): bool => $row['selected'] && ! $row['duplicate']),
         ));
 
-        $result = app(CardImportService::class)->store(Auth::user(), $selected);
+        $result = app(CardImportService::class)->store($account, $selected);
         $duplicates = count(array_filter($this->rows, fn (array $row): bool => $row['duplicate']));
 
         $this->rows = [];
+        $this->reviewAccountId = null;
         $this->resetPage();
 
         $message = __(':saved saved, :skipped already imported.', [
@@ -149,13 +178,18 @@ new #[Title('Card import')] class extends Component {
         Flux::toast(variant: 'success', text: trim(($prefix ?? '').' '.$sent));
     }
 
-    /** YNAB token and target account are set, so Save also sends. */
+    /** @return Collection<int, ImportAccount> */
+    #[Computed]
+    public function accounts(): Collection
+    {
+        return Auth::user()->importAccounts()->orderBy('name')->get();
+    }
+
+    /** A YNAB token is set, so Save also sends. */
     #[Computed]
     public function ynabReady(): bool
     {
-        $user = Auth::user();
-
-        return $user->hasYnabToken() && app(YnabExporter::class)->accountId($user) !== null;
+        return Auth::user()->hasYnabToken();
     }
 
     #[Computed]
@@ -183,6 +217,7 @@ new #[Title('Card import')] class extends Component {
     public function discard(): void
     {
         $this->rows = [];
+        $this->reviewAccountId = null;
         $this->extractErrors = [];
     }
 
@@ -204,8 +239,8 @@ new #[Title('Card import')] class extends Component {
     @php($money = fn (int $milliunits): string => number_format($milliunits / 1000, 2, '.', ' '))
 
     <div>
-        <flux:heading size="xl" level="1">{{ __('Card import') }}</flux:heading>
-        <flux:text>{{ __('Upload screenshots of your Revolut card transactions. Each transaction is stored only once.') }}</flux:text>
+        <flux:heading size="xl" level="1">{{ __('Import') }}</flux:heading>
+        <flux:text>{{ __('Upload screenshots of your bank app. New transactions are added to YNAB; each one is imported only once.') }}</flux:text>
     </div>
 
     @unless ($configured)
@@ -216,7 +251,23 @@ new #[Title('Card import')] class extends Component {
         </flux:callout>
     @endunless
 
+    @if ($this->accounts->isEmpty())
+        <flux:callout variant="warning" icon="exclamation-triangle" :heading="__('No import accounts set up')">
+            <flux:callout.text>
+                <flux:link :href="route('ynab.edit')" wire:navigate>{{ __('Choose a bank for your YNAB accounts in Settings → YNAB.') }}</flux:link>
+            </flux:callout.text>
+        </flux:callout>
+    @else
+        <flux:select wire:model.live="accountId" :label="__('Account')" :disabled="$rows !== []" data-test="account-select">
+            <flux:select.option value="">{{ __('— Choose an account —') }}</flux:select.option>
+            @foreach ($this->accounts as $account)
+                <flux:select.option :value="$account->id">{{ $account->name }} ({{ $account->bank()?->label() ?? $account->type }})</flux:select.option>
+            @endforeach
+        </flux:select>
+    @endif
+
     {{-- 1. Upload --}}
+    @php($ready = $configured && $accountId !== '')
     @if ($rows === [])
         <form wire:submit="extract" x-data="cardImportPaste" x-on:paste.window="handlePaste($event)" class="flex flex-col gap-3 rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-700 dark:bg-zinc-900">
             {{-- Paste: Ctrl/⌘+V anywhere, the box below (phones), or the clipboard button --}}
@@ -228,14 +279,14 @@ new #[Title('Card import')] class extends Component {
                     x-on:input="$el.value = ''"
                     x-on:focus="$el.removeAttribute('readonly')"
                     x-on:blur="$el.setAttribute('readonly', '')"
-                    :disabled="busy || {{ $configured ? 'false' : 'true' }}"
+                    :disabled="busy || {{ $ready ? 'false' : 'true' }}"
                     placeholder="{{ __('Press Ctrl/⌘+V, or tap here and choose Paste') }}"
                     class="w-full resize-none rounded-lg border border-dashed border-zinc-300 bg-zinc-50 px-3 py-4 text-center text-sm text-zinc-500 placeholder:text-zinc-500 focus:border-accent focus:outline-none dark:border-zinc-600 dark:bg-zinc-800"
                     data-test="paste-box"
                 ></textarea>
                 <template x-if="canReadClipboard">
                     <div>
-                        <flux:button size="sm" icon="clipboard" x-on:click="readClipboard()" x-bind:disabled="busy" :disabled="! $configured">
+                        <flux:button size="sm" icon="clipboard" x-on:click="readClipboard()" x-bind:disabled="busy" :disabled="! $ready">
                             {{ __('Paste from clipboard') }}
                         </flux:button>
                     </div>
@@ -249,7 +300,7 @@ new #[Title('Card import')] class extends Component {
             <div wire:loading wire:target="screenshots" class="text-sm text-zinc-500">{{ __('Uploading…') }}</div>
 
             <div class="flex items-center gap-3">
-                <flux:button type="submit" variant="primary" icon="sparkles" :disabled="! $configured" wire:loading.attr="disabled" wire:target="extract,screenshots" data-test="extract-button">
+                <flux:button type="submit" variant="primary" icon="sparkles" :disabled="! $ready" wire:loading.attr="disabled" wire:target="extract,screenshots" data-test="extract-button">
                     {{ __('Extract transactions') }}
                 </flux:button>
                 <span wire:loading wire:target="extract" class="text-sm text-zinc-500">{{ __('Claude is reading the screenshot…') }}</span>
@@ -283,7 +334,7 @@ new #[Title('Card import')] class extends Component {
                     <input type="checkbox" class="size-4 shrink-0 accent-accent" wire:model.live="rows.{{ $i }}.selected" @disabled($row['duplicate'])>
                     <div class="min-w-0 flex-1">
                         <div class="flex items-baseline gap-2">
-                            <span class="shrink-0 text-xs text-zinc-500">{{ $row['occurredAt'] }}</span>
+                            <span class="shrink-0 text-xs text-zinc-500">{{ $row['hasTime'] ? $row['occurredAt'] : substr($row['occurredAt'], 0, 10) }}</span>
                             <span class="truncate font-medium">{{ $row['description'] }}</span>
                         </div>
                         <div class="flex flex-wrap items-center gap-2 text-sm">
@@ -338,16 +389,17 @@ new #[Title('Card import')] class extends Component {
         @elseif ($this->unsentCount > 0 && ! $this->ynabReady)
             <flux:callout variant="warning" icon="exclamation-triangle" :heading="__('Not sent to YNAB yet')">
                 <flux:callout.text>
-                    <flux:link :href="route('ynab.edit')" wire:navigate>{{ __('Set a YNAB token and the card import account in Settings → YNAB.') }}</flux:link>
+                    <flux:link :href="route('ynab.edit')" wire:navigate>{{ __('Set a YNAB token in Settings → YNAB.') }}</flux:link>
                 </flux:callout.text>
             </flux:callout>
         @endif
 
+        @php($accountNames = $this->accounts->pluck('name', 'ynab_id'))
         @forelse ($this->saved as $tx)
             <div wire:key="saved-{{ $tx->id }}" class="flex items-center justify-between gap-3 border-b border-zinc-200 py-2 dark:border-zinc-700" data-test="saved-row">
                 <div class="min-w-0">
                     <div class="truncate font-medium">{{ $tx->description }}</div>
-                    <div class="text-xs text-zinc-500">{{ $tx->occurred_at->format('Y-m-d H:i') }}</div>
+                    <div class="text-xs text-zinc-500">{{ $tx->occurred_at->format(Banks::get($tx->source)?->hasTime() === false ? 'Y-m-d' : 'Y-m-d H:i') }}@if ($accountNames->has($tx->ynab_account_id)) · {{ $accountNames[$tx->ynab_account_id] }}@endif</div>
                 </div>
                 <div class="flex shrink-0 items-center gap-2 text-sm">
                     <span @class(['font-semibold', 'text-green-600' => $tx->amount > 0])>{{ $money($tx->amount) }} {{ $tx->currency }}</span>
