@@ -62,7 +62,7 @@ it('imports the same transaction into two accounts of one user', function () {
 
     expect($service->preview($other, [extracted()])[0]['duplicate'])->toBeFalse()
         ->and($service->store($other, [extracted()])['saved'])->toBe(1)
-        ->and($this->user->cardTransactions()->pluck('ynab_account_id')->all())->toBe([$this->account->ynab_id, $other->ynab_id]);
+        ->and($this->user->cardTransactions()->orderBy('id')->pluck('ynab_account_id')->all())->toBe([$this->account->ynab_id, $other->ynab_id]);
 });
 
 it('collapses overlapping rows with a time, newest first', function () {
