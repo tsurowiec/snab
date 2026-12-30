@@ -281,16 +281,16 @@ new #[Title('Import')] class extends Component {
     @else
         <fieldset class="flex flex-col gap-2" @disabled($rows !== []) data-test="account-select">
             <legend class="mb-2 text-sm font-medium text-zinc-800 dark:text-white">{{ __('Account') }}</legend>
-            <div class="grid grid-cols-4 gap-2">
+            <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
                 @foreach ($this->accounts as $account)
                     <label wire:key="account-{{ $account->id }}" @class([
-                        'flex min-w-0 flex-col gap-0.5 rounded-[10px] border border-zinc-200 bg-white p-2 sm:p-3 dark:border-zinc-700 dark:bg-zinc-900',
+                        'flex min-w-0 flex-col gap-0.5 rounded-[10px] border border-zinc-200 bg-white p-3 dark:border-zinc-700 dark:bg-zinc-900',
                         'has-checked:border-accent has-checked:ring-1 has-checked:ring-accent has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-accent',
                         'cursor-pointer hover:border-zinc-400 dark:hover:border-zinc-500' => $rows === [],
                         'cursor-not-allowed opacity-50' => $rows !== [],
                     ]) data-test="account-tile">
                         <input type="radio" name="accountId" value="{{ $account->id }}" wire:model.live="accountId" class="sr-only">
-                        <span class="text-xs font-medium wrap-anywhere sm:text-sm">{{ $account->displayName() }}</span>
+                        <span class="text-sm font-medium wrap-anywhere">{{ $account->displayName() }}</span>
                         @if ($account->bank() !== null && $account->bank()->label() !== $account->displayName())
                             <span class="truncate text-xs text-zinc-500">{{ $account->bank()->label() }}</span>
                         @endif
