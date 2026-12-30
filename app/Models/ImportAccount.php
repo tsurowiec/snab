@@ -41,15 +41,6 @@ class ImportAccount extends Model
         return $this->name !== '' ? $this->name : $this->bankLabel();
     }
 
-    /** "Account name (Bank)", without repeating the bank when that is all the name says. */
-    public function label(): string
-    {
-        $name = $this->displayName();
-        $bank = $this->bankLabel();
-
-        return $name === $bank ? $name : "{$name} ({$bank})";
-    }
-
     private function bankLabel(): string
     {
         return $this->bank()?->label() ?? $this->type;

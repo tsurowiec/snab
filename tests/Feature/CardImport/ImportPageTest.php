@@ -365,7 +365,7 @@ describe('account names', function () {
         foreach ([1, 2] as $visit) {
             Livewire::actingAs($this->user)
                 ->test('pages::tools.import.index')
-                ->assertSee('Karta Suro (Revolut)')
+                ->assertSeeInOrder(['Karta Suro', 'Revolut'])
                 ->assertDontSee('Revolut (Revolut)');
         }
 
