@@ -6,7 +6,7 @@ Guidance for AI coding agents (and humans) working in this repository.
 
 - **Conversions** is a port of `../fintex/ynab-euro` (Node/Hono + React PWA). It converts foreign-currency YNAB
   transactions to PLN using NBP exchange rates.
-- **Import** reads bank-app screenshots (Revolut, Alior) with Claude (Anthropic PHP SDK) and adds the new transactions to YNAB.
+- **Import** reads bank-app screenshots (Revolut, Alior, Crédit Agricole) with Claude (Anthropic PHP SDK) and adds the new transactions to YNAB.
   Each YNAB account is mapped to a bank type, which decides the prompt. It stores each transaction once per account.
 
 ## Stack
@@ -97,7 +97,7 @@ app/
       PendingTransaction.php, ConversionResult.php   DTOs
     CardImport/                    the Import tool
       Banks/Bank.php               interface: key, label, hasTime, systemPrompt, schema, parse
-      Banks/RevolutBank.php, AliorBank.php   one class per bank app
+      Banks/RevolutBank.php, AliorBank.php, CreditAgricoleBank.php   one class per bank app
       Banks/Banks.php              registry: all(), get($key)
       TransactionExtractor.php     interface (bound to ClaudeTransactionExtractor; tests bind a fake)
       ClaudeTransactionExtractor.php  screenshot + Bank → ScreenshotReader → Bank::parse()
@@ -156,11 +156,13 @@ Livewire components resolve services with `app(...)` and catch `YnabException` t
 - **Dedup hash**, unique per `(user_id, ynab_account_id, hash)`. The description is lowercased, trimmed and has its whitespace collapsed.
   Never change these formulas: stored history would stop matching.
   - Rows with a time (Revolut): `sha256("Y-m-d H:i|amount|CURRENCY|description")`.
-  - Rows without a time (Alior, `hasTime: false`): `sha256("Y-m-d|amount|description")`, plus `|N` for the Nth identical row of a day.
+  - Rows without a time (Alior, Crédit Agricole; `hasTime: false`): `sha256("Y-m-d|amount|description")`, plus `|N` for the Nth identical row of a day.
 - **Overlapping screenshots** (`merge()`): a row with a time is kept once. A row without a time is kept as many times as the
   screenshot with the most copies of it shows it, so two equal purchases on one day survive.
 - **Revolut**: `parse()` swaps the PLN and foreign amounts if Claude returns them the wrong way round. Rows without an amount
   (e.g. "Card verification") are skipped.
+- **Crédit Agricole**: `parse()` strips the masked card number (`5167 45** **** 3338`) and a trailing `…` from the name. The bank adds
+  the card number only when it books a transaction, so the pending and the booked row must hash the same. Pending rows are selected by default.
 - **YNAB export:**
   - **When:** Save stores the rows and then calls `YnabExporter::export()` if the user has a YNAB token.
   - **What it sends:** every `status = new` row of the selected account (all accounts if none is selected), to its own `ynab_account_id`, as an unapproved and uncleared transaction.

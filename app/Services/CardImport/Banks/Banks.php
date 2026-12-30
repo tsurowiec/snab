@@ -11,6 +11,7 @@ final class Banks
         return [
             RevolutBank::KEY => new RevolutBank,
             AliorBank::KEY => new AliorBank,
+            CreditAgricoleBank::KEY => new CreditAgricoleBank,
         ];
     }
 

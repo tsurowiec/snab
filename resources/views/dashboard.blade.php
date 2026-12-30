@@ -20,7 +20,7 @@
                data-test="tool-import">
                 <flux:icon.camera class="text-accent" />
                 <flux:heading size="lg">{{ __('Import') }}</flux:heading>
-                <flux:text>{{ __('Upload a screenshot of your bank app (Revolut, Alior); Claude reads it and new transactions are added to YNAB.') }}</flux:text>
+                <flux:text>{{ __('Upload a screenshot of your bank app (Revolut, Alior, Crédit Agricole); Claude reads it and new transactions are added to YNAB.') }}</flux:text>
             </a>
         </div>
     </div>
