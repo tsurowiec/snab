@@ -22,9 +22,10 @@ class YnabExporter
 
     public function __construct(private readonly YnabClientFactory $ynab) {}
 
-    public function pendingCount(User $user): int
+    /** @param  string|null  $ynabAccountId  only this account; null = all */
+    public function pendingCount(User $user, ?string $ynabAccountId = null): int
     {
-        return $this->pending($user)->count();
+        return $this->pending($user, $ynabAccountId)->count();
     }
 
     /**
@@ -32,21 +33,23 @@ class YnabExporter
      *
      * @return HasMany<CardTransaction, User>
      */
-    private function pending(User $user): HasMany
+    private function pending(User $user, ?string $ynabAccountId): HasMany
     {
         return $user->cardTransactions()
             ->where('status', CardTransaction::STATUS_NEW)
-            ->where('ynab_account_id', '!=', '');
+            ->where('ynab_account_id', '!=', '')
+            ->when($ynabAccountId !== null, fn ($q) => $q->where('ynab_account_id', $ynabAccountId));
     }
 
     /**
+     * Send the unsent transactions of one account, or of all.
      * An account YNAB refuses doesn't stop the others; the first error is thrown once all were tried.
      *
      * @return array{sent: int, alreadyInYnab: int}
      *
      * @throws YnabException
      */
-    public function export(User $user): array
+    public function export(User $user, ?string $ynabAccountId = null): array
     {
         $client = $this->ynab->forUser($user);
         $planId = $user->ynabPlanId();
@@ -54,7 +57,7 @@ class YnabExporter
         $alreadyInYnab = 0;
         $error = null;
 
-        foreach ($this->pending($user)->orderBy('occurred_at')->get()->groupBy('ynab_account_id') as $accountId => $transactions) {
+        foreach ($this->pending($user, $ynabAccountId)->orderBy('occurred_at')->get()->groupBy('ynab_account_id') as $accountId => $transactions) {
             try {
                 $result = $this->send($client, $planId, (string) $accountId, $transactions);
                 $sent += $result['sent'];

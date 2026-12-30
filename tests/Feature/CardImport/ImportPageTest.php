@@ -126,7 +126,7 @@ it('rejects non-image uploads', function () {
 
 it('lists imported transactions', function () {
     $this->user->cardTransactions()->create([
-        'occurred_at' => '2026-11-10 12:00', 'description' => 'Old coffee', 'amount' => -12000, 'currency' => 'PLN', 'hash' => str_repeat('a', 64),
+        'ynab_account_id' => 'acc-revolut', 'occurred_at' => '2026-11-10 12:00', 'description' => 'Old coffee', 'amount' => -12000, 'currency' => 'PLN', 'hash' => str_repeat('a', 64),
     ]);
 
     Livewire::actingAs($this->user)
@@ -304,5 +304,50 @@ describe('choosing the account', function () {
 
         expect(app(TransactionExtractor::class)->banks)->toBe(['alior'])
             ->and($this->user->cardTransactions()->pluck('ynab_account_id')->all())->toBe(['acc-alior', 'acc-alior']);
+    });
+});
+
+describe('history of the selected account', function () {
+    beforeEach(function () {
+        $this->user->setYnabToken('token');
+        $this->alior = ImportAccount::factory()->alior()->for($this->user)->create(['ynab_id' => 'acc-alior']);
+        CardTransaction::factory()->for($this->user)->create(['description' => 'Revolut coffee']);
+        CardTransaction::factory()->for($this->user)->create(['description' => 'Alior bakery', 'ynab_account_id' => 'acc-alior', 'source' => 'alior']);
+    });
+
+    it('follows the account selector and starts at page 1', function () {
+        CardTransaction::factory()->count(30)->for($this->user)->create();
+
+        Livewire::actingAs($this->user)
+            ->test('pages::tools.import.index')
+            ->set('accountId', (string) $this->account->id)
+            ->assertDontSee('Alior bakery')
+            ->call('gotoPage', 2)
+            ->set('accountId', (string) $this->alior->id)
+            ->assertSet('paginators.page', 1)
+            ->assertSee('Alior bakery')
+            ->assertDontSee('Revolut coffee')
+            ->assertSee('Send 1 to YNAB');
+    });
+
+    it('lists all accounts when none is selected', function () {
+        Livewire::actingAs($this->user)
+            ->test('pages::tools.import.index')
+            ->set('accountId', '')
+            ->assertSee('Revolut coffee')
+            ->assertSee('Alior bakery')
+            ->assertSee('Send 2 to YNAB');
+    });
+
+    it('only sends the selected account', function () {
+        fakeApis();
+
+        Livewire::actingAs($this->user)
+            ->test('pages::tools.import.index')
+            ->set('accountId', (string) $this->alior->id)
+            ->call('sendToYnab');
+
+        expect($this->user->cardTransactions()->where('status', 'recorded')->pluck('description')->all())->toBe(['Alior bakery']);
+        Http::assertSentCount(1);
     });
 });

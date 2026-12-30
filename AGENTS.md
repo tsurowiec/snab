@@ -143,7 +143,7 @@ Livewire components resolve services with `app(...)` and catch `YnabException` t
 ## Import: domain rules
 
 - **Accounts**: `import_accounts` maps a YNAB account to a bank type (`Bank::key()`), set in Settings → YNAB → Import accounts.
-  Several accounts may share a type. The page always resolves the chosen account through `$user->importAccounts()`.
+  Several accounts may share a type. The history list and the send button follow the selected account. The page always resolves the chosen account through `$user->importAccounts()`.
 - **Only new transactions are added.** "New" means not in `card_transactions` for that account. Live YNAB is never compared, so
   the tool is meant for accounts without YNAB bank sync. Existing YNAB transactions are never changed.
 - Amounts are **milliunits**, signed like YNAB: spending is negative.
@@ -162,7 +162,7 @@ Livewire components resolve services with `app(...)` and catch `YnabException` t
   (e.g. "Card verification") are skipped.
 - **YNAB export:**
   - **When:** Save stores the rows and then calls `YnabExporter::export()` if the user has a YNAB token.
-  - **What it sends:** every `status = new` row, to its own `ynab_account_id`, as an unapproved and uncleared transaction.
+  - **What it sends:** every `status = new` row of the selected account (all accounts if none is selected), to its own `ynab_account_id`, as an unapproved and uncleared transaction.
     Payee = description, memo left empty. Rows with `ynab_account_id = ''` (imported before accounts existed) are never sent.
   - **Dedup:** `import_id = "SNAB:" + first 31 chars of the hash`; for Alior `"SNAB:A:" + first 29`, the format of the former Alior
     payees tool. YNAB refuses duplicates per account; its `duplicate_import_ids` are marked `recorded` too.

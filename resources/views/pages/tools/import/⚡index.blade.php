@@ -67,6 +67,13 @@ new #[Title('Import')] class extends Component {
         $this->accountId = (string) $account?->id;
     }
 
+    /** The history below the form follows the selected account. */
+    public function updatedAccountId(): void
+    {
+        $this->ynabError = null;
+        $this->resetPage();
+    }
+
     public function extract(): void
     {
         $this->validate();
@@ -138,6 +145,7 @@ new #[Title('Import')] class extends Component {
 
         $this->rows = [];
         $this->reviewAccountId = null;
+        $this->accountId = (string) $account->id; // send and list the account just imported
         $this->resetPage();
 
         $message = __(':saved saved, :skipped already imported.', [
@@ -154,13 +162,13 @@ new #[Title('Import')] class extends Component {
         $this->sendToYnab($message);
     }
 
-    /** Push every not-yet-recorded transaction to YNAB (also the retry for earlier failures). */
+    /** Push the selected account's not-yet-recorded transactions to YNAB (also the retry for earlier failures). */
     public function sendToYnab(?string $prefix = null): void
     {
         $this->ynabError = null;
 
         try {
-            $result = app(YnabExporter::class)->export(Auth::user());
+            $result = app(YnabExporter::class)->export(Auth::user(), $this->selectedYnabId());
         } catch (YnabException $e) {
             $this->ynabError = $e->getMessage();
             if ($prefix !== null) {
@@ -185,6 +193,12 @@ new #[Title('Import')] class extends Component {
         return Auth::user()->importAccounts()->orderBy('name')->get();
     }
 
+    /** YNAB id of the selected account; null when none is selected, which lists all accounts. */
+    private function selectedYnabId(): ?string
+    {
+        return $this->accounts->firstWhere('id', (int) $this->accountId)?->ynab_id;
+    }
+
     /** A YNAB token is set, so Save also sends. */
     #[Computed]
     public function ynabReady(): bool
@@ -195,7 +209,7 @@ new #[Title('Import')] class extends Component {
     #[Computed]
     public function unsentCount(): int
     {
-        return app(YnabExporter::class)->pendingCount(Auth::user());
+        return app(YnabExporter::class)->pendingCount(Auth::user(), $this->selectedYnabId());
     }
 
     /** @return array{calls: int, inputTokens: int, outputTokens: int, costMicros: int|null}|null */
@@ -225,7 +239,11 @@ new #[Title('Import')] class extends Component {
     #[Computed]
     public function saved(): LengthAwarePaginator
     {
-        return Auth::user()->cardTransactions()->latest('occurred_at')->latest('id')->paginate(25);
+        $ynabId = $this->selectedYnabId();
+
+        return Auth::user()->cardTransactions()
+            ->when($ynabId !== null, fn ($q) => $q->where('ynab_account_id', $ynabId))
+            ->latest('occurred_at')->latest('id')->paginate(25);
     }
 
     #[Computed]
